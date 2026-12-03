@@ -9,7 +9,7 @@ This Terraform project converts your manual `eksctl` + bash script into fully au
 | VPC + 3 public + 3 private subnets | Required networking (your script relied on default VPC implicitly via eksctl) |
 | Bastion EC2 (Ubuntu, `m7i-flex.large`, 30 GB EBS) | Manual host where you ran Step 1 & Step 2 commands |
 | `user_data` bootstrap script  | STEP-1 (apt update, unzip) + STEP-2 (AWS CLI, kubectl, eksctl install) — now automatic |
-| EKS Cluster (`raham-cluster`, v1.32) | `eksctl create cluster --name=raham-cluster --version 1.32 ...` |
+| EKS Cluster (`umer-cluster-1`, v1.33) | EKS cluster from the values in `terraform.tfvars` |
 | IAM OIDC Provider             | `eksctl utils associate-iam-oidc-provider --approve` |
 | EKS Managed Nodegroup         | `eksctl create nodegroup --cluster=raham-cluster ...` |
 
@@ -30,28 +30,39 @@ eks-terraform/
 ├── bastion.tf            # Bastion EC2 host + security group
 ├── eks.tf                # EKS cluster + managed nodegroup
 ├── outputs.tf            # Cluster endpoint, kubeconfig command, etc.
-├── terraform.tfvars      # Your actual values — edit this file
-└── scripts/
-    └── bastion_bootstrap.sh.tpl   # Runs AWS CLI/kubectl/eksctl install on first boot
+├── terraform.tfvars      # Non-secret deployment values
+├── bastion_bootstrap.sh.tpl # Bootstrap commands run on first boot
+├── .terraform.lock.hcl   # Locked provider versions
+└── .github/workflows/terraform.yml # Manual GitHub Actions deployment
 ```
 
 ## Prerequisites
 
-1. Terraform >= 1.5.0 installed locally
+1. Terraform >= 1.10.0 installed locally
 2. AWS credentials configured (`aws configure` or environment variables) with permissions to create VPC, EC2, EKS, and IAM resources
-3. An existing EC2 key pair named `eksss` in `ap-south-1` (or update `key_pair_name` in `terraform.tfvars`)
+3. An existing EC2 key pair named `cluster-key` in `ap-southeast-1` (or update `key_pair_name` in `terraform.tfvars`)
+4. For GitHub Actions, add repository secrets named `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`
+5. Restrict bastion SSH access by entering your public IP in CIDR form (for example, `203.0.113.10/32`) when starting the workflow.
+6. Grant the AWS credentials permission to create the AWS resources managed by this Terraform configuration.
+
+## Deploy with GitHub Actions
+
+1. Open **Actions** and select **Terraform infrastructure**.
+2. Select **Run workflow**.
+3. Enter your SSH-allowed CIDR.
+4. Start the workflow. It initializes Terraform, validates the configuration, creates a plan, and applies that plan.
+
+The workflow is manual so infrastructure is not created by every code push. It uses local state on the GitHub-hosted runner, and that state is lost when the run ends. This is suitable only for a one-time deployment: later Terraform runs will not know about the created resources. Before managing or destroying the infrastructure again, configure a persistent backend and migrate/recover the state, or import the existing resources.
 
 ## One-shot deployment
 
+For local deployment, initialize Terraform and set your SSH CIDR:
+
 ```bash
-# 1. Initialize Terraform (downloads providers + modules)
+# Replace <your-public-ip>/32 with your value.
 terraform init
-
-# 2. Review the plan
-terraform plan
-
-# 3. Apply — creates VPC, bastion host, EKS cluster, and nodegroup in one command
-terraform apply -auto-approve
+terraform plan -var="ssh_allowed_cidr=<your-public-ip>/32"
+terraform apply -var="ssh_allowed_cidr=<your-public-ip>/32"
 ```
 
 This single `terraform apply` will:
@@ -70,10 +81,10 @@ Typical apply time: **15–20 minutes** (EKS control plane provisioning is the s
 terraform output
 
 # SSH into the bastion host
-ssh -i eksss.pem ubuntu@$(terraform output -raw bastion_public_ip)
+ssh -i cluster-key.pem ubuntu@$(terraform output -raw bastion_public_ip)
 
 # On the bastion host, configure kubectl (also auto-added to .bashrc)
-aws eks update-kubeconfig --region ap-south-1 --name raham-cluster
+aws eks update-kubeconfig --region ap-southeast-1 --name umer-cluster-1
 
 # Verify nodes are up
 kubectl get nodes
