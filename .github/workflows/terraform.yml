@@ -19,7 +19,7 @@ on:
         type: string
 
       confirm_destroy:
-        description: Type DESTROY to confirm infrastructure deletion
+        description: Type DESTROY to confirm deletion
         required: false
         type: string
 
@@ -37,6 +37,7 @@ jobs:
 
     env:
       AWS_REGION: ap-southeast-1
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       TF_IN_AUTOMATION: "true"
       TF_INPUT: "false"
       TF_VAR_ssh_allowed_cidr: ${{ inputs.ssh_allowed_cidr }}
@@ -55,18 +56,47 @@ jobs:
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: 1.10.5
+          terraform_version: 1.11.4
+
+      - name: Check state bucket configuration
+        run: |
+          if [[ -z "$TF_STATE_BUCKET" ]]; then
+            echo "::error::TF_STATE_BUCKET repository variable is missing"
+            exit 1
+          fi
 
       - name: Terraform format
         run: terraform fmt -check -recursive
 
-      - name: Terraform init
-        run: terraform init -input=false
+      - name: Terraform init with S3 backend
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=$TF_STATE_BUCKET" \
+            -backend-config="key=zomato/terraform.tfstate" \
+            -backend-config="region=$AWS_REGION" \
+            -backend-config="encrypt=true" \
+            -backend-config="use_lockfile=true"
 
       - name: Terraform validate
         run: terraform validate
 
-      # APPLY OPERATION
+      - name: Check existing Terraform state
+        if: inputs.operation == 'destroy'
+        run: |
+          if ! terraform state list -no-color > state-list.txt; then
+            echo "::error::Unable to read Terraform state"
+            exit 1
+          fi
+
+          if [[ ! -s state-list.txt ]]; then
+            echo "::error::No resources found in Terraform state. Cannot destroy."
+            exit 1
+          fi
+
+          echo "Resources managed by Terraform:"
+          cat state-list.txt
+
+      # APPLY
 
       - name: Create Terraform plan
         if: inputs.operation == 'apply'
@@ -76,7 +106,7 @@ jobs:
         if: inputs.operation == 'apply'
         run: terraform apply -input=false tfplan
 
-      # DESTROY OPERATION
+      # DESTROY
 
       - name: Confirm destroy request
         if: inputs.operation == 'destroy'
@@ -84,13 +114,17 @@ jobs:
           CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
         run: |
           if [[ "$CONFIRM_DESTROY" != "DESTROY" ]]; then
-            echo "::error::You must enter DESTROY to delete infrastructure."
+            echo "::error::Enter DESTROY to confirm deletion"
             exit 1
           fi
 
       - name: Create Terraform destroy plan
         if: inputs.operation == 'destroy'
         run: terraform plan -destroy -input=false -out=tfplan-destroy
+
+      - name: Display destroy plan
+        if: inputs.operation == 'destroy'
+        run: terraform show -no-color tfplan-destroy
 
       - name: Destroy Terraform infrastructure
         if: inputs.operation == 'destroy'
